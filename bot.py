@@ -11,6 +11,10 @@ logger = logging.getLogger(__name__)
 # Credenciais via variáveis de ambiente
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
+WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "")  # Será preenchido após deploy
+
+# Porta para o servidor web
+PORT = int(os.environ.get("PORT", 8000))
 
 # Inicializar o cliente OpenAI
 client = OpenAI(api_key=OPENAI_API_KEY, base_url="https://api.openai.com/v1")
@@ -29,26 +33,21 @@ CRITICAL RULES:
 
 # Histórico de conversa por utilizador (últimas mensagens)
 user_histories = {}
-MAX_HISTORY = 10  # Guardar últimas 10 mensagens por utilizador
+MAX_HISTORY = 10
 
 def get_user_history(user_id):
-    """Obtém o histórico de conversa do utilizador."""
     if user_id not in user_histories:
         user_histories[user_id] = []
     return user_histories[user_id]
 
 def add_to_history(user_id, role, content):
-    """Adiciona uma mensagem ao histórico do utilizador."""
     history = get_user_history(user_id)
     history.append({"role": role, "content": content})
-    # Manter apenas as últimas MAX_HISTORY mensagens
     if len(history) > MAX_HISTORY * 2:
         user_histories[user_id] = history[-(MAX_HISTORY * 2):]
 
 async def get_openai_response(user_id: int, prompt: str, system: str = SYSTEM_PROMPT, model: str = "gpt-4o-mini") -> str:
-    """Envia mensagem à OpenAI com histórico de conversa."""
     try:
-        # Construir mensagens com histórico
         messages = [{"role": "system", "content": system}]
         messages.extend(get_user_history(user_id))
         messages.append({"role": "user", "content": prompt})
@@ -61,7 +60,6 @@ async def get_openai_response(user_id: int, prompt: str, system: str = SYSTEM_PR
         )
         reply = response.choices[0].message.content.strip()
 
-        # Guardar no histórico
         add_to_history(user_id, "user", prompt)
         add_to_history(user_id, "assistant", reply)
 
@@ -70,7 +68,6 @@ async def get_openai_response(user_id: int, prompt: str, system: str = SYSTEM_PR
         logger.error(f"Erro ao comunicar com a OpenAI: {e}")
         return "Ocorreu um erro ao processar o seu pedido. Por favor, tente novamente mais tarde."
 
-# Comando /start
 async def start(update: Update, context) -> None:
     user = update.effective_user
     await update.message.reply_html(
@@ -89,46 +86,38 @@ async def start(update: Update, context) -> None:
         f"/limpar — limpar memória da conversa"
     )
 
-# Comando /corrigir
 async def corrigir(update: Update, context) -> None:
     text_to_correct = ' '.join(context.args)
     if not text_to_correct:
         await update.message.reply_text("Por favor, forneça o texto a corrigir.\nExemplo: /corrigir Este e um texto com erros.")
         return
-
     prompt = f"IMPORTANT: Do NOT translate. Keep the EXACT SAME LANGUAGE as the original text. Only correct grammar, spelling and punctuation.\n\nText to correct:\n{text_to_correct}"
     corrected_text = await get_openai_response(update.effective_user.id, prompt)
     await update.message.reply_text(corrected_text)
 
-# Comando /traduzir
 async def traduzir(update: Update, context) -> None:
     text_to_translate = ' '.join(context.args)
     if not text_to_translate:
         await update.message.reply_text("Por favor, forneça o texto a traduzir.\nExemplo: /traduzir Hello world")
         return
-
     prompt = f"Translate the following text. If it's in English, translate to European Portuguese. If it's in Portuguese, translate to English. Keep the original format.\n\nText:\n{text_to_translate}"
     translated_text = await get_openai_response(update.effective_user.id, prompt)
     await update.message.reply_text(translated_text)
 
-# Comando /melhorar
 async def melhorar(update: Update, context) -> None:
     text_to_improve = ' '.join(context.args)
     if not text_to_improve:
         await update.message.reply_text("Por favor, forneça o texto a melhorar.\nExemplo: /melhorar Este texto nao esta muito bom.")
         return
-
     prompt = f"IMPORTANT: Do NOT translate. Keep the EXACT SAME LANGUAGE as the original text. Rewrite it to be clearer, more concise and more professional.\n\nText to improve:\n{text_to_improve}"
     improved_text = await get_openai_response(update.effective_user.id, prompt)
     await update.message.reply_text(improved_text)
 
-# Comando /limpar — limpa o histórico de conversa
 async def limpar(update: Update, context) -> None:
     user_id = update.effective_user.id
     user_histories[user_id] = []
     await update.message.reply_text("Memória da conversa limpa! Podes começar de novo.")
 
-# Modo conversa — responde a qualquer mensagem de texto
 async def conversa(update: Update, context) -> None:
     user_message = update.message.text
     user_id = update.effective_user.id
@@ -138,19 +127,29 @@ async def conversa(update: Update, context) -> None:
 def main() -> None:
     application = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
 
-    # Handlers de comandos (atalhos rápidos)
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("corrigir", corrigir))
     application.add_handler(CommandHandler("traduzir", traduzir))
     application.add_handler(CommandHandler("melhorar", melhorar))
     application.add_handler(CommandHandler("limpar", limpar))
-
-    # Handler para modo conversa (qualquer texto sem comando)
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, conversa))
 
-    # Iniciar o bot
     logger.info("A iniciar o bot...")
-    application.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
+
+    if WEBHOOK_URL:
+        # Modo webhook (para Koyeb/Render)
+        logger.info(f"A usar webhook: {WEBHOOK_URL}")
+        application.run_webhook(
+            listen="0.0.0.0",
+            port=PORT,
+            url_path="webhook",
+            webhook_url=f"{WEBHOOK_URL}/webhook",
+            drop_pending_updates=True
+        )
+    else:
+        # Modo polling (para desenvolvimento local)
+        logger.info("A usar polling...")
+        application.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
 if __name__ == '__main__':
     main()
